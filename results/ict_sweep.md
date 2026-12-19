@@ -34,7 +34,8 @@ fills (a limit fills only when traded through, stop-first, a tick of stop slippa
 - **Power of 3 on MNQ is a regime, not an edge:** London 00-05, 3R lost every year 2016-2019
   (-$5.1k) and made +$12.2k in 2024-2026. Its 3R target is rarely hit (209 of 1,425 trades); most
   winners are held to 16:00, so it is mostly "fade London, hold all day" in a trending NQ.
-  Stops past London's extreme risk a median $139 per MNQ and up to ~$800.
+  Stops past London's extreme risk a median $70 per MNQ, $278 at the 90th percentile and up
+  to $1,443.
 - **Silver Bullet is the most consistent but tiny:** the best MNQ setting (5% gap, middle entry,
   1R) made ~$115/year on 1 MNQ in-sample, ~35 trades a year, with years between -$280 and +$890.
   The holdout being better than in-sample for most settings matches NQ's 2025-26 trend, not the
