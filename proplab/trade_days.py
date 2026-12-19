@@ -69,6 +69,7 @@ def from_replay(frame: pd.DataFrame, tick_value: float, cost_per_side: float = 0
     out = pd.DataFrame({
         "day": trading_day(frame["entry_time"]),
         "entry_time": frame["entry_time"].to_numpy(),
+        "exit_time": frame["exit_time"].to_numpy(),
         "net": frame["net"].to_numpy(float) / frame["size"].to_numpy(float),
         "risk": frame["risk_per_contract"].to_numpy(float) + slippage_ticks * tick_value + 2 * cost_per_side,
     })
