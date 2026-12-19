@@ -14,6 +14,14 @@ Fills, as Bullpen plays them:
   the data ends closes at the last close.
 - Costs are per contract per side.
 
+Live rules Bullpen's Replay leaves out (off by default, so a plain run matches Replay):
+- `entry_window`: the risk engine's entry window (09:30-15:45 New York by default live). An
+  entry decided at a bar close outside it is refused; exits and the 16:00 flatten still run.
+- `holiday_closes`: CME's early closes, found from the data (a weekday whose day session's last
+  bar ends before 16:30 New York). As the risk engine does, entries are refused and an open trade
+  is flattened from 25 minutes before that close (Topstep's cutoff is 15 minutes before it, the
+  flatten 10 before that) until 18:00.
+
 Where this goes past Bullpen (`intrabar="1m"`, the default): when the signal bars carry their
 1-minute bars, the stop and target are checked minute by minute inside each signal bar (still
 stop-first inside one minute), and the stop rule runs after each minute. `intrabar="bar"`
@@ -175,7 +183,7 @@ class Trade:
     target: float | None
     exit_time: int
     exit_price: float
-    exit: str  # stop, target, strategy, through_stop, end_of_data, moved_stop, risk_flatten
+    exit: str  # stop, target, strategy, through_stop, end_of_data, moved_stop, risk_flatten, holiday_flatten
     reason: str
     gross: float
     costs: float
@@ -195,6 +203,55 @@ class ReplaySettings:
     flatten_at: tuple[int, int] | None = (16, 0)
     warm_up_until: int | None = None  # Unix seconds: bars before it only warm the strategy up
     intrabar: str = "1m"  # "1m" or "bar"
+    entry_window: tuple[tuple[int, int], tuple[int, int]] | None = None  # ((9, 30), (15, 45)) as live
+    holiday_closes: bool = False
+
+
+LIVE_WINDOW = ((9, 30), (15, 45))
+HOLIDAY_LEAD_MINUTES = 25  # Topstep's 15 before the close, and the risk engine's 10 before that
+
+
+def in_window(minute: int, window) -> bool:
+    start = window[0][0] * 60 + window[0][1]
+    end = window[1][0] * 60 + window[1][1]
+    if start == end:
+        return True
+    return start <= minute < end if start < end else minute >= start or minute < end
+
+
+def early_closes(bars: Bars) -> dict:
+    """{New York date: close minute} for weekdays whose day session (bars starting before 17:00)
+    ends before 16:30 New York, from the 1-minute bars if the signal bars carry them."""
+    if bars.minutes is not None:
+        start, length = bars.minutes["start"], 60
+    else:
+        start, length = bars.start, bars.bar_seconds
+    if not len(start):
+        return {}
+    local = pd.to_datetime(np.asarray(start, dtype="int64"), unit="s", utc=True).tz_convert(NY)
+    minute = np.asarray(local.hour * 60 + local.minute, dtype=np.int32) + length // 60
+    day = local.normalize().tz_localize(None)
+    frame = pd.DataFrame({"day": day, "minute": minute})
+    frame = frame[(minute - length // 60) < 17 * 60]
+    close = frame.groupby("day")["minute"].max()
+    first, last = day.min(), day.max()
+    close = close[(close.index.dayofweek < 5) & (close < 16 * 60 + 30) & (close.index > first) & (close.index < last)]
+    return {d.date(): int(m) for d, m in close.items()}
+
+
+def holiday_blocks(bars: Bars, closes: dict) -> np.ndarray:
+    """True for signal bars ending from an early close's flatten time until 18:00 that day."""
+    blocked = np.zeros(len(bars), dtype=bool)
+    if not closes or not len(bars):
+        return blocked
+    end_local = pd.to_datetime(bars.start + bars.bar_seconds - 1, unit="s", utc=True).tz_convert(NY)
+    days = end_local.date
+    minute = bars.end_minute
+    for k in np.flatnonzero(np.isin(days, list(closes))):
+        flat = closes[days[k]] - HOLIDAY_LEAD_MINUTES
+        if flat <= minute[k] < DAY_END:
+            blocked[k] = True
+    return blocked
 
 
 @dataclass
@@ -254,6 +311,7 @@ class _Replay:
         self.notes: list[tuple[int, str]] = []
         self.last_price: float | None = None
         self.ctx = Context()
+        self.blocked: str | None = None  # why entries are refused at this bar's close
 
     # The strategy's view
 
@@ -274,6 +332,9 @@ class _Replay:
                 self.notes.append((now, intent.text))
             elif kind is Enter:
                 if self.open is not None or self.pending_entry is not None:
+                    continue
+                if self.blocked is not None:
+                    self.notes.append((now, f"Refused ({intent.reason}): {self.blocked}"))
                     continue
                 cap = self.cfg.max_risk_per_trade
                 if cap is not None and self.last_price is not None:
@@ -396,6 +457,8 @@ class _Replay:
         minutes = b.minutes if cfg.intrabar == "1m" and b.minutes is not None else None
         flatten = None if cfg.flatten_at is None else cfg.flatten_at[0] * 60 + cfg.flatten_at[1]
         warm = cfg.warm_up_until
+        window = cfg.entry_window
+        holiday = holiday_blocks(b, early_closes(b)) if cfg.holiday_closes else None
         if minutes is not None:
             m_start, m_open, m_high, m_low, m_close = (minutes[k] for k in ("start", "open", "high", "low", "close"))
             m_off, m_minute = minutes["offset"], minutes["end_minute"]
@@ -448,6 +511,12 @@ class _Replay:
                 self.last_price = bar.close
 
             # The strategy sees the closed bar, then the clock at its end.
+            if holiday is not None and holiday[k]:
+                self.blocked = "CME closes early today"
+            elif window is not None and not in_window(minute_end, window):
+                self.blocked = "outside the entry window"
+            else:
+                self.blocked = None
             self.take(s.on_bar(bar, True, self.context(t_end, minute_end)), t_end)
             self.take(s.on_clock(t_end, self.context(t_end, minute_end)), t_end)
 
@@ -456,6 +525,9 @@ class _Replay:
                 if minute_end >= flatten and (flatten >= DAY_END or minute_end < DAY_END):
                     self.pending_exit = True
                     self.pending_kind = "risk_flatten"
+            if holiday is not None and holiday[k] and self.open is not None and not self.pending_exit:
+                self.pending_exit = True
+                self.pending_kind = "holiday_flatten"
 
         if n and self.open is not None:
             self.close(float(b.close[-1]), int(start[-1]) + bs, "end_of_data", int(end_minute[-1]))
