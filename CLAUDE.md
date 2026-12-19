@@ -29,6 +29,24 @@ live strategies and the rules this lab must match:
 Port logic with its tests; a lab result is trusted once it matches a Bullpen Replay of the
 same days.
 
+## Code
+
+- `proplab/ribbon.py`: Blitz's 9-EMA ribbon (RibbonEngine). `proplab/stops.py`: StopManagement and
+  StopTracker (breakeven, trails), `round_to_tick` (halves away from zero, as Swift).
+- `proplab/backtest.py`: Bullpen's Backtester for one strategy and single-target trades.
+  `Bars.from_minutes(df, seconds)` builds UTC-aligned signal bars and keeps their 1-minute bars.
+  `ReplaySettings`: $0.61 a side, 1 tick of slippage, risk flatten at 16:00 New York (16:00–18:00),
+  `warm_up_until`, `intrabar="1m"` (stop vs target decided minute by minute, stop first inside a
+  minute; the default) or `"bar"` (Bullpen's rule on the signal bar). A trade open across a roll
+  shifts its levels by the roll's gap (`Trade.rolls`). Strategies implement `on_bar(bar, live,
+  ctx)`, `on_clock(now, ctx)`, `on_position(position, ctx)` and return `Enter`/`Exit`/`Note`/`MoveStop`.
+- `proplab/blitz.py`: Blitz (`BlitzParams` = Bullpen's defaults). Not ported: join the last signal,
+  two target levels, 30-second bars.
+- `scripts/blitz_baseline.py` writes `results/blitz_baseline.md` (about 10 s for both markets).
+- Known gaps vs live Bullpen, kept to match its Replay: no entry window from the risk engine
+  (live default 09:30–15:45), so entries 16:00–18:00 happen and are flattened a bar later; the
+  16:00 flatten isn't holiday-aware, so early-close days can hold a trade over a long weekend.
+
 ## Rules
 
 - Never connect to Joey's broker accounts or place orders. This repo only backtests.
