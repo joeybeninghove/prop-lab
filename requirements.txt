@@ -2,3 +2,4 @@ databento
 pandas
 pyarrow
 pytest
+numba
