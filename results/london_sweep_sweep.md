@@ -149,5 +149,6 @@ the 16:00 risk flatten, CME early closes. No 09:30–15:45 entry window, since t
 
 As built it's about break-even before it's a cost: MNQ's 48 settings run PF 0.93–1.06 in 2016–24, and the best makes
 about $400 a year on one MNQ. Only the first attempt of a day pays (barely, on MNQ); every later attempt loses.
-MES with 16-tick gaps shows PF ~1.2 in-sample on ~30 trades a year, but none of those holds up in 2025+.
+MES with 16-tick gaps shows PF ~1.2 in-sample on ~30 trades a year, but in 2025+ the 7 still green make $20–$806
+in all (PF 1.00–1.06).
 Gap sizes are in ticks, so 4 ticks meant much more in 2016 than in 2026.
