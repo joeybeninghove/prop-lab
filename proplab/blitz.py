@@ -12,6 +12,12 @@ each one.
 - An optional New York trading window: signals outside it aren't traded, and a position still
   open when it closes is flattened.
 
+Past Bullpen (`stop_mode="atr"`): the stop sits `stop_atr` times the signal bars' ATR
+(`atr_length`, Wilder's average of true range on back-adjusted prices, as Pine's `ta.atr`) from
+the fill, measured at the decision bar's close and rounded to whole ticks; the target is
+`target_r` times that stop. `spread_atr` likewise sets the ribbon's minimum EMA12-EMA36 spread in
+ATRs (until the ATR has `atr_length` bars, the tick spread applies). So a setting means the same thing at NQ 4,000 and NQ 27,000.
+
 Not ported: joining the last history signal at start (`joinLastSignal`), two target levels, and
 30-second bars (the data is 1-minute).
 """
@@ -23,7 +29,7 @@ from .backtest import LONG, SHORT, Enter, Exit, Note
 from .ribbon import BUY, RibbonEngine
 from .stops import EVERY_PRICE, StopManagement, round_to_tick
 
-FIXED, TRAILING = "fixed", "trailing"
+FIXED, TRAILING, ATR = "fixed", "trailing", "atr"
 TIMEFRAMES = (60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14_400)
 
 
@@ -50,6 +56,11 @@ class BlitzParams:
 
     take_profit: bool = True
     take_profit_ticks: int = 80
+
+    atr_length: int = 14  # stop_mode ATR only
+    stop_atr: float = 1.5
+    target_r: float = 2.0
+    spread_atr: float | None = None  # the ribbon's min spread in ATRs instead of ticks (any stop mode)
 
     allow_longs: bool = True
     allow_shorts: bool = True
@@ -79,7 +90,13 @@ class BlitzParams:
                 found.append("The breakeven trigger must be at least 1 tick.")
             if self.trail_after_breakeven and self.trailing_ticks < 1:
                 found.append("The trail after breakeven must be at least 1 tick.")
-        if self.take_profit and self.take_profit_ticks < 1:
+        if self.stop_mode not in (FIXED, TRAILING, ATR):
+            found.append("The stop is fixed, trailing or ATR.")
+        if self.spread_atr is not None and self.spread_atr < 0:
+            found.append("The spread in ATRs can't be negative.")
+        if self.stop_mode == ATR and (self.atr_length < 1 or self.stop_atr <= 0 or self.target_r <= 0):
+            found.append("The ATR length, the stop's ATR multiple and the target's R must be above 0.")
+        if self.take_profit and self.stop_mode != ATR and self.take_profit_ticks < 1:
             found.append("The target must be at least 1 tick.")
         if not self.allow_longs and not self.allow_shorts:
             found.append("Allow longs, shorts or both.")
@@ -87,7 +104,9 @@ class BlitzParams:
 
     @property
     def target(self) -> tuple | None:
-        return ("ticks", self.take_profit_ticks) if self.take_profit else None
+        if not self.take_profit:
+            return None
+        return ("r", self.target_r) if self.stop_mode == ATR else ("ticks", self.take_profit_ticks)
 
     @property
     def stop_management(self) -> StopManagement:
@@ -134,6 +153,7 @@ class Blitz:
         self.window_was_open: bool | None = None
         self.exit_requested = False
         self.last_close: float | None = None
+        self.atr = WilderATR(params.atr_length)
 
     @property
     def bar_seconds(self) -> int:
@@ -143,6 +163,10 @@ class Blitz:
         p = self.params
         bar_end = bar.time + p.bar_seconds
         self.last_close = bar.close
+        offset = bar.signal - bar.close
+        atr = self.atr.append(bar.high + offset, bar.low + offset, bar.signal)
+        if p.spread_atr is not None and atr is not None:
+            self.engine.min_spread_ticks = p.spread_atr * atr / self.tick
         signal = self.engine.append(bar.signal)
         if signal is None:
             return []
@@ -203,10 +227,42 @@ class Blitz:
         self.exit_requested = True
         return [Exit(f"The trading window closed at {hhmm(p.window_end[0] * 60 + p.window_end[1])}")]
 
-    def entry(self, signal: int, reason: str, close: float) -> Enter:
+    def entry(self, signal: int, reason: str, close: float):
         """A market entry: the stop and target go in ticks from the fill; `close` only sizes the
         risk check before it."""
         side = LONG if signal == BUY else SHORT
-        distance = self.params.stop_distance_ticks * self.tick
-        stop = round_to_tick(close - side * distance, self.tick)
-        return Enter(side, self.params.size, stop, self.params.target, self.params.stop_management, reason)
+        p = self.params
+        if p.stop_mode == ATR:
+            if self.atr.value is None:
+                return Note(f"{reason} skipped: no ATR yet")
+            ticks = max(1, int(round_to_tick(p.stop_atr * self.atr.value / self.tick, 1)))
+            rule = StopManagement(stop_ticks_from_fill=ticks, timing=EVERY_PRICE)
+        else:
+            ticks, rule = p.stop_distance_ticks, p.stop_management
+        stop = round_to_tick(close - side * ticks * self.tick, self.tick)
+        return Enter(side, p.size, stop, p.target, rule, reason)
+
+
+class WilderATR:
+    """Wilder's average true range (Pine's `ta.atr`): the first value is the simple average of
+    the first `length` true ranges, then each is (previous × (length − 1) + TR) ÷ length."""
+
+    def __init__(self, length: int):
+        self.length = length
+        self.prev_close: float | None = None
+        self.seed: list[float] = []
+        self.value: float | None = None
+
+    def append(self, high: float, low: float, close: float) -> float | None:
+        if self.prev_close is None:
+            tr = high - low
+        else:
+            tr = max(high, self.prev_close) - min(low, self.prev_close)
+        self.prev_close = close
+        if self.value is None:
+            self.seed.append(tr)
+            if len(self.seed) == self.length:
+                self.value = sum(self.seed) / self.length
+        else:
+            self.value = (self.value * (self.length - 1) + tr) / self.length
+        return self.value
