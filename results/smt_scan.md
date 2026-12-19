@@ -1,6 +1,6 @@
 # SMT divergence, NQ vs ES (2016-2026)
 
-`python scripts/smt_scan.py` (about 90 s); every event in `smt_events.csv` (git-ignored size permitting). An event is
+`python scripts/smt_scan.py` (about 90 s); every event in `smt_events.csv`. An event is
 the first minute either market trades past a reference high or low inside its window; it's an SMT divergence when
 the other market hasn't traded past its own level within `lag` minutes. From the open after the lag, the table
 fades NQ (short after a high sweep, long after a low one) to 16:00, per MNQ after $1.22 and a tick. Back-adjusted
