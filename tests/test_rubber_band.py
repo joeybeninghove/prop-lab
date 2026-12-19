@@ -43,3 +43,19 @@ def test_a_stop_and_the_window_flatten():
     assert stopped.iloc[0].kind == "stop" and stopped.iloc[0].exit == 19939.75
     held = rb.run(df, 0.25, 0.5, rb.Params(anchor="new_york", stop_ticks=400, holiday_closes=False))
     assert held.iloc[0].kind == "flatten" and held.iloc[0].exit == 19944.75  # 16:00's open less a tick
+
+
+def test_an_atr_stop_comes_from_the_last_closed_five_minute_bar():
+    # Five-minute bars 2 points high to low, closing where they open: ATR(3) is 2 by 09:45.
+    rows = []
+    for i in range(20):
+        t = pd.Timestamp("2026-11-16 09:30") + pd.Timedelta(minutes=i)
+        rows.append((t.strftime("%H:%M"), 20000, 20001, 19999, 20000))
+    rows.append(("09:50", 19960, 19960, 19949, 19955))
+    rows.append(("16:00", 19950, 19950, 19950, 19950))
+    df = minutes(rows)
+    atr = rb.atr_by_minute(df, 5, 3)
+    assert np.isnan(atr[0]) and atr[15] == 2.0
+    trades = rb.run(df, 0.25, 0.5, rb.Params(anchor="new_york", stop_atr=1.5, atr_length=3, holiday_closes=False))
+    t = trades.iloc[0]
+    assert t.entry - t.stop == 3.0  # 1.5 x 2 points

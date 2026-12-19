@@ -9,7 +9,9 @@ The rules:
 - A level fades the price once it trades strictly beyond it: buy at market below a long level,
   sell above a short level. Each level trades once per open. (Laid out at the open price itself,
   every level has seen price on the open's side, so every level is ready from the start.)
-- Stop: `stop_ticks` from the fill (40), or, past the port, `stop_steps` x the level spacing.
+- Stop: `stop_ticks` from the fill (40), or, past the port, `stop_steps` x the level spacing, or
+  `stop_atr` x ATR(14) of 5-minute bars (Wilder's, back-adjusted), as of the last 5-minute bar
+  closed before the entry minute.
   Target: two levels back toward the open (level 1 aims at the other side's level 1, level 2 at
   the open, level k at level k - 2), less `buffer_ticks` (4), measured in ticks from the price
   that triggered it, and at least a tick.
@@ -50,6 +52,9 @@ class Params:
     step_pct: float = 0.25
     stop_ticks: int | None = 40
     stop_steps: float | None = None  # overrides stop_ticks: the stop as a multiple of the level spacing
+    stop_atr: float | None = None  # overrides both: the stop as a multiple of ATR(atr_length) on atr_minutes bars
+    atr_length: int = 14
+    atr_minutes: int = 5
     buffer_ticks: int = 4
     size: int = 1
     window: tuple[tuple[int, int], tuple[int, int]] = ((18, 0), (16, 0))
@@ -79,6 +84,28 @@ def target_ticks(long: bool, entry: float, target: float, buffer: int, tick: flo
     return max(1, ticks)
 
 
+def atr_by_minute(minutes: pd.DataFrame, bar_minutes: int, length: int) -> np.ndarray:
+    """For each 1-minute bar, Wilder's ATR of `bar_minutes` bars as of the last one closed before
+    that minute starts (NaN until there are `length` bars)."""
+    seconds = bar_minutes * 60
+    t = np.asarray(minutes.index.as_unit("ns").asi8 // 10**9)
+    key = t // seconds
+    frame = pd.DataFrame({"k": key, "h": minutes["adj_high"].to_numpy(float), "l": minutes["adj_low"].to_numpy(float),
+                          "c": minutes["adj_close"].to_numpy(float)})
+    bars = frame.groupby("k").agg(h=("h", "max"), l=("l", "min"), c=("c", "last"))
+    prev = bars["c"].shift(1)
+    tr = np.maximum(bars["h"], prev.fillna(bars["h"])) - np.minimum(bars["l"], prev.fillna(bars["l"]))
+    atr = np.full(len(tr), np.nan)
+    values = tr.to_numpy()
+    if len(values) >= length:
+        atr[length - 1] = values[:length].mean()
+        for i in range(length, len(values)):
+            atr[i] = (atr[i - 1] * (length - 1) + values[i]) / length
+    series = pd.Series(atr, index=bars.index)
+    # The bar before the one this minute falls in: closed before the minute starts.
+    return series.shift(1).reindex(key).to_numpy()
+
+
 def session_minute(hour: int, minute: int) -> int:
     return (hour * 60 + minute - 18 * 60) % 1440
 
@@ -101,6 +128,7 @@ def run(minutes: pd.DataFrame, tick: float, tick_value: float, params: Params | 
     anchor_sm = session_minute(*ANCHORS[p.anchor])
     in_window = (sm >= start_sm) & (sm < end_sm)
     closes_early = early_closes(Bars.from_minutes(minutes, 300)) if p.holiday_closes else {}
+    atr_at = atr_by_minute(minutes, p.atr_minutes, p.atr_length) if p.stop_atr is not None else None
 
     rows = []
     breaks = np.flatnonzero(np.r_[True, trading_day[1:] != trading_day[:-1]])
@@ -130,8 +158,12 @@ def run(minutes: pd.DataFrame, tick: float, tick_value: float, params: Params | 
         flat_j = last + 1 if last + 1 < len(t) else last
         lo, hi = l[trade_bars], h[trade_bars]
         step_points = open_ * p.step_pct / 100.0
-        stop_dist = round_to_tick(p.stop_steps * step_points, tick) if p.stop_steps is not None else p.stop_ticks * tick
+        if p.stop_steps is not None:
+            stop_dist = round_to_tick(p.stop_steps * step_points, tick)
+        else:
+            stop_dist = (p.stop_ticks or 1) * tick
         stop_dist = max(tick, stop_dist)
+        fixed_stop = stop_dist
         for long in (True, False):
             if not (p.allow_longs if long else p.allow_shorts):
                 continue
@@ -148,6 +180,13 @@ def run(minutes: pd.DataFrame, tick: float, tick_value: float, params: Params | 
                 tgt = target_price(open_, long, level, p.step_pct, tick) + shift
                 ticks = target_ticks(long, trigger, tgt, p.buffer_ticks, tick)
                 target = round_to_tick(fill + ticks * tick if long else fill - ticks * tick, tick)
+                if atr_at is not None:
+                    a_val = atr_at[j]
+                    if not np.isfinite(a_val):
+                        continue
+                    stop_dist = max(tick, round_to_tick(p.stop_atr * a_val, tick))
+                else:
+                    stop_dist = fixed_stop
                 stop = round_to_tick(fill - stop_dist if long else fill + stop_dist, tick)
                 after = trade_bars[k + 1:]
                 exit_price, exit_time, kind = None, None, None

@@ -2,9 +2,10 @@
 (18:00-16:00 New York), early closes and next-minute stops/targets. 2025 onward is the holdout.
 
 Grid (48 per market): open at 18:00 / midnight / 09:30 x level step 0.15/0.25/0.35/0.50% x stop
-40 ticks (the default) or 0.5/1/2 level steps.
+40 ticks (the default) or 0.5/1/2 level steps; with `atr`, the stop is 1/2/3/4 x ATR(14) of 5-minute
+bars instead.
 
-    python scripts/rubber_band_sweep.py [data/] [results/]
+    python scripts/rubber_band_sweep.py [ticks|atr] [data/] [results/]
 """
 from __future__ import annotations
 
@@ -25,18 +26,19 @@ from proplab import rubber_band as rb  # noqa: E402
 MARKETS = {"MNQ": ("NQ", 0.25, 0.50), "MES": ("ES", 0.25, 1.25)}
 ANCHORS = ("session", "midnight", "new_york")
 STEPS = (0.15, 0.25, 0.35, 0.50)
-STOPS = (("ticks", 40), ("steps", 0.5), ("steps", 1.0), ("steps", 2.0))
+STOPS = {"ticks": (("ticks", 40), ("steps", 0.5), ("steps", 1.0), ("steps", 2.0)),
+         "atr": (("atr", 1.0), ("atr", 2.0), ("atr", 3.0), ("atr", 4.0))}
 HOLDOUT = 2025
 
 
 def job(spec):
-    market, anchor, data_dir = spec
+    market, anchor, data_dir, mode = spec
     root, tick, value = MARKETS[market]
     minutes = data.load(root, data_dir)
     rows = []
-    for step, (kind, stop) in itertools.product(STEPS, STOPS):
+    for step, (kind, stop) in itertools.product(STEPS, STOPS[mode]):
         params = rb.Params(anchor=anchor, step_pct=step, stop_ticks=stop if kind == "ticks" else None,
-                           stop_steps=stop if kind == "steps" else None)
+                           stop_steps=stop if kind == "steps" else None, stop_atr=stop if kind == "atr" else None)
         trades = rb.run(minutes, tick, value, params)
         days = trades.groupby("day").net.sum()
         days.index = pd.to_datetime(days.index)
@@ -58,13 +60,13 @@ def job(spec):
     return rows
 
 
-def main(data_dir="data", out_dir="results"):
+def main(mode="ticks", data_dir="data", out_dir="results"):
     started = time.time()
     with ProcessPoolExecutor() as pool:
-        rows = [r for batch in pool.map(job, [(m, a, data_dir) for m in MARKETS for a in ANCHORS]) for r in batch]
+        rows = [r for batch in pool.map(job, [(m, a, data_dir, mode) for m in MARKETS for a in ANCHORS]) for r in batch]
     df = pd.DataFrame(rows)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
-    df.to_csv(Path(out_dir) / "rubber_band_sweep.csv", index=False)
+    df.to_csv(Path(out_dir) / ("rubber_band_sweep.csv" if mode == "ticks" else f"rubber_band_sweep_{mode}.csv"), index=False)
     print(f"{len(df)} runs in {time.time() - started:.0f}s")
 
 
