@@ -111,10 +111,12 @@ def calendar_days(dates, i: int, j: int) -> int:
     return int((dates[j] - dates[i]) / np.timedelta64(1, "D"))
 
 
-def play_combine(day_pnl, dates, start: int, plan: Phase, rules: Rules = TOPSTEP_50K, min_risk: float = 25.0) -> Combine:
+def play_combine(day_pnl, dates, start: int, plan: Phase, rules: Rules = TOPSTEP_50K, min_risk: float = 25.0,
+                 max_months: int | None = None) -> Combine:
     """One Combine bought on day `start`: plays days until it passes or breaches (or the data
     ends: then `passed` is False and `end_day` is the last day). `day_pnl(i, risk, target, micros)`
-    is the day's net P&L."""
+    is the day's net P&L. `max_months`: give up (cancel) before the rebill that would start month
+    `max_months + 1`."""
     balance = peak = rules.start
     floor = rules.start - rules.max_loss
     best = 0.0
@@ -124,6 +126,8 @@ def play_combine(day_pnl, dates, start: int, plan: Phase, rules: Rules = TOPSTEP
     while i < n:
         while calendar_days(dates, start, i) >= rules.rebill_days * (rebills + 1):
             rebills += 1
+        if max_months is not None and rebills >= max_months:
+            return Combine(start, False, i - 1, i - start, max_months, rules.monthly * max_months)
         room = balance - floor
         risk = min(plan.risk, room, rules.day_limit)
         if risk < min_risk:
